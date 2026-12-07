@@ -9,8 +9,10 @@
 
 set -u
 
-TMPROOT="/tmp"
+TMPROOT="${TMPDIR:-/tmp}"
+TMPROOT="${TMPROOT%/}"
 PREFIX="claude-tmp-"
+SELF="$(readlink -f "$0")"
 
 # Language: Polish if the system locale is Polish, otherwise English
 case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in pl*) PL=1 ;; *) PL=0 ;; esac
@@ -44,12 +46,129 @@ EOF
 esc()  { printf '%s' "${1//[^a-zA-Z0-9]/-}"; }
 hist() { printf '%s/.claude/projects/%s' "$HOME" "$(esc "$1")"; }
 
-# Remove histories of folders that no longer exist (e.g. after a reboot)
-for h in "$HOME/.claude/projects/$(esc "$TMPROOT/$PREFIX")"*; do
-  [ -d "$h" ] || continue
-  suffix="${h##*/$(esc "$TMPROOT/$PREFIX")}"
-  [ -d "$TMPROOT/$PREFIX$suffix" ] || rm -rf -- "$h"
-done
+# purge [DIR...] – removes everything Claude Code stored about temporary
+# folders: the given DIRs and every claude-tmp folder that no longer exists.
+# Covers: ~/.claude/projects/<folder>, ~/.claude/history.jsonl (typed prompts),
+# ~/.claude.json (per-folder settings), file-history, session-env, todos,
+# paste-cache (pasted text).
+purge() {
+  if ! command -v python3 >/dev/null; then
+    # Fallback without Python: only the conversation history folders
+    local d
+    for d in "$@"; do rm -rf -- "$(hist "$d")"; done
+    return
+  fi
+  python3 - "$TMPROOT" "$PREFIX" "$@" <<'PY'
+import glob, json, os, re, shutil, sys, tempfile
+root, prefix, *force = sys.argv[1:]
+home = os.path.expanduser("~")
+cdir = os.path.join(home, ".claude")
+base = os.path.join(root, prefix)
+pat = re.compile("^" + re.escape(base) + "[A-Za-z0-9]{6}$")
+esc = lambda p: re.sub("[^a-zA-Z0-9]", "-", p)
+
+def read_lines(p):
+    try:
+        with open(p, encoding="utf-8") as f:
+            return f.readlines()
+    except OSError:
+        return []
+
+def project(line):
+    try:
+        return json.loads(line).get("project", "")
+    except (ValueError, AttributeError):
+        return ""
+
+def atomic_write(path, data):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude-tmp-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(data)
+    os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    os.replace(tmp, path)
+
+# 1. Candidate folders from every place that remembers them
+hist_path = os.path.join(cdir, "history.jsonl")
+cands = set(force) | {p for p in map(project, read_lines(hist_path)) if pat.match(p)}
+cfg_path = os.path.join(home, ".claude.json")
+try:
+    with open(cfg_path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    cands |= {k for k in cfg.get("projects", {}) if pat.match(k)}
+except (OSError, ValueError):
+    cfg = None
+pdir = os.path.join(cdir, "projects")
+epfx = esc(base)
+if os.path.isdir(pdir):
+    for n in os.listdir(pdir):
+        rest = n[len(epfx):]
+        if n.startswith(epfx) and re.fullmatch("[A-Za-z0-9]{6}", rest):
+            cands.add(base + rest)
+
+targets = {c for c in cands if pat.match(c) and (c in force or not os.path.isdir(c))}
+if not targets:
+    sys.exit(0)
+
+# 2. Session ids and pasted-text hashes of those folders
+sids, hashes = set(), set()
+for line in read_lines(hist_path):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if e.get("project") in targets:
+        sids.add(e.get("sessionId"))
+        for pc in (e.get("pastedContents") or {}).values():
+            if isinstance(pc, dict) and pc.get("contentHash"):
+                hashes.add(pc["contentHash"])
+for t in targets:
+    d = os.path.join(pdir, esc(t))
+    if os.path.isdir(d):
+        sids |= {n.split(".")[0] for n in os.listdir(d)}
+        shutil.rmtree(d, ignore_errors=True)
+sids.discard(None)
+
+# 3. Prompt history (re-read right before writing: other sessions append to it)
+lines = read_lines(hist_path)
+keep = [l for l in lines if project(l) not in targets]
+if len(keep) != len(lines):
+    atomic_write(hist_path, "".join(keep))
+
+# 4. Per-folder entries in ~/.claude.json
+if cfg is not None:
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        projects = cfg.get("projects", {})
+        if any(t in projects for t in targets):
+            for t in targets:
+                projects.pop(t, None)
+            atomic_write(cfg_path, json.dumps(cfg, indent=2, ensure_ascii=False))
+    except (OSError, ValueError):
+        pass
+
+# 5. Per-session data
+for s in sids:
+    if not re.fullmatch(r"[0-9a-fA-F-]{8,}", s or ""):
+        continue
+    for sub in ("file-history", "session-env", "todos"):
+        for p in glob.glob(os.path.join(cdir, sub, s + "*")):
+            shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+
+# 6. Pasted text no longer referenced by any remaining prompt
+remaining = "".join(keep)
+for h in hashes:
+    if re.fullmatch(r"[0-9a-fA-F]+", h) and h not in remaining:
+        for p in glob.glob(os.path.join(cdir, "paste-cache", h + ".*")):
+            os.remove(p)
+PY
+}
+
+# Internal: used by the watchdog of --delete mode
+if [ "${1:-}" = "--_purge" ]; then shift; purge "$@"; exit 0; fi
+
+# Clean up after folders that no longer exist (e.g. after a reboot)
+purge
 
 MODE="keep"
 RESUME=0
@@ -60,7 +179,9 @@ case "${1:-}" in
 esac
 
 if [ "$MODE" = "list" ]; then
-  mapfile -t DIRS < <(ls -dt "$TMPROOT/$PREFIX"* 2>/dev/null)
+  # Only real folders owned by the current user (/tmp is shared)
+  mapfile -t DIRS < <(find "$TMPROOT" -maxdepth 1 -type d -name "${PREFIX}*" \
+    -user "$(id -u)" -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
   if [ "${#DIRS[@]}" -eq 0 ]; then
     t "No kept temporary folders." "Brak zachowanych folderów tymczasowych."; echo
     exit 0
@@ -82,23 +203,23 @@ else
   DIR="$(mktemp -d "$TMPROOT/${PREFIX}XXXXXX")" || exit 1
 fi
 
-HIST="$(hist "$DIR")"
 
 if [ "$MODE" = "delete" ]; then
-  cleanup() { rm -rf -- "$DIR" "$HIST"; }
+  cleanup() { rm -rf -- "$DIR"; purge "$DIR"; }
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 143' TERM
   # Watchdog: cleans up even after kill -9
   setsid bash -c '
     while kill -0 "$1" 2>/dev/null; do sleep 2; done
-    rm -rf -- "$2" "$3"
-  ' _ "$$" "$DIR" "$HIST" </dev/null >/dev/null 2>&1 &
+    rm -rf -- "$2"
+    "$3" --_purge "$2"
+  ' _ "$$" "$DIR" "$SELF" </dev/null >/dev/null 2>&1 &
   disown
-  WHEN="$(t "RIGHT AFTER closing Claude or the terminal window.
-     Nothing will be kept, not even this conversation's history." \
-            "OD RAZU po zamknięciu Claude lub okna terminala.
-     Nic nie zostanie zachowane, nawet historia tej rozmowy.")"
+  WHEN="$(t "RIGHT AFTER closing Claude or the terminal window, together
+     with this conversation's history on this computer." \
+            "OD RAZU po zamknięciu Claude lub okna terminala, razem
+     z historią tej rozmowy na tym komputerze.")"
 else
   WHEN="$(t "when you REBOOT the computer.
      Until then, come back here with:  claude-tmp --list" \
