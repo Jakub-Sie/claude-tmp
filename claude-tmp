@@ -1,97 +1,140 @@
 #!/usr/bin/env bash
+# claude-tmp – Claude Code in an empty, temporary folder.
 # claude-tmp – Claude Code w pustym, tymczasowym folderze.
 #
-# Użycie:
-#   claude-tmp            nowy folder, zostaje do restartu komputera
-#   claude-tmp --usun     nowy folder, usuwany OD RAZU po zamknięciu
-#   claude-tmp --lista    pokaż zachowane foldery i wróć do jednego z nich
-#   claude-tmp --pomoc    ta pomoc
-# Pozostałe argumenty trafiają do polecenia claude.
+# Usage / Użycie:  claude-tmp [--delete|--list|--help] [claude arguments]
+# Polish aliases:  --usun, --lista, --pomoc
+#
+# https://github.com/Jakub-Sie/claude-tmp – MIT License
 
 set -u
 
 TMPROOT="/tmp"
 PREFIX="claude-tmp-"
 
-# Folder historii rozmów Claude Code dla danej ścieżki
+# Language: Polish if the system locale is Polish, otherwise English
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in pl*) PL=1 ;; *) PL=0 ;; esac
+t() { if [ "$PL" -eq 1 ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+
+usage() {
+  if [ "$PL" -eq 1 ]; then cat <<'EOF'
+claude-tmp – Claude Code w pustym, tymczasowym folderze.
+
+Użycie:
+  claude-tmp                    nowy folder, zostaje do restartu komputera
+  claude-tmp --usun   (--delete)  nowy folder, usuwany OD RAZU po zamknięciu
+  claude-tmp --lista  (--list)    pokaż zachowane foldery i wróć do jednego z nich
+  claude-tmp --pomoc  (--help)    ta pomoc
+Pozostałe argumenty trafiają do polecenia claude.
+EOF
+  else cat <<'EOF'
+claude-tmp – Claude Code in an empty, temporary folder.
+
+Usage:
+  claude-tmp                      new folder, kept until you reboot
+  claude-tmp --delete  (--usun)   new folder, deleted RIGHT AFTER closing
+  claude-tmp --list    (--lista)  show kept folders and return to one of them
+  claude-tmp --help    (--pomoc)  this help
+Any other arguments are passed to the claude command.
+EOF
+  fi
+}
+
+# Claude Code's conversation history folder for a given path
 esc()  { printf '%s' "${1//[^a-zA-Z0-9]/-}"; }
 hist() { printf '%s/.claude/projects/%s' "$HOME" "$(esc "$1")"; }
 
-# Sprzątanie historii po folderach, których już nie ma (np. po restarcie)
+# Remove histories of folders that no longer exist (e.g. after a reboot)
 for h in "$HOME/.claude/projects/$(esc "$TMPROOT/$PREFIX")"*; do
   [ -d "$h" ] || continue
   suffix="${h##*/$(esc "$TMPROOT/$PREFIX")}"
   [ -d "$TMPROOT/$PREFIX$suffix" ] || rm -rf -- "$h"
 done
 
-MODE="zostaw"
+MODE="keep"
 RESUME=0
 case "${1:-}" in
-  --usun)  MODE="usun"; shift ;;
-  --lista) MODE="lista"; shift ;;
-  --pomoc|-h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --delete|--usun) MODE="delete"; shift ;;
+  --list|--lista)  MODE="list";   shift ;;
+  --help|--pomoc|-h) usage; exit 0 ;;
 esac
 
-if [ "$MODE" = "lista" ]; then
+if [ "$MODE" = "list" ]; then
   mapfile -t DIRS < <(ls -dt "$TMPROOT/$PREFIX"* 2>/dev/null)
   if [ "${#DIRS[@]}" -eq 0 ]; then
-    echo "Brak zachowanych folderów tymczasowych."
+    t "No kept temporary folders." "Brak zachowanych folderów tymczasowych."; echo
     exit 0
   fi
-  echo "Zachowane foldery (najnowsze na górze):"
+  t "Kept folders (newest first):" "Zachowane foldery (najnowsze na górze):"; echo
   for i in "${!DIRS[@]}"; do
     d="${DIRS[$i]}"
     n=$(find "$d" -mindepth 1 -not -path '*/.git/*' 2>/dev/null | wc -l)
-    printf '  %2d) %s  %4s plików  %s\n' "$((i+1))" "$(date -r "$d" '+%d.%m %H:%M')" "$n" "$d"
+    printf '  %2d) %s  %4s %s  %s\n' "$((i+1))" "$(date -r "$d" '+%d.%m %H:%M')" \
+      "$n" "$(t files plików)" "$d"
   done
-  read -rp "Numer folderu, do którego wrócić (Enter = wyjście): " NR
+  read -rp "$(t "Folder number to return to (Enter = quit): " \
+                "Numer folderu, do którego wrócić (Enter = wyjście): ")" NR
   [[ "$NR" =~ ^[0-9]+$ ]] && [ "$NR" -ge 1 ] && [ "$NR" -le "${#DIRS[@]}" ] || exit 0
   DIR="${DIRS[$((NR-1))]}"
   [ -d "$(hist "$DIR")" ] && RESUME=1
-  MODE="zostaw"
+  MODE="keep"
 else
   DIR="$(mktemp -d "$TMPROOT/${PREFIX}XXXXXX")" || exit 1
 fi
 
 HIST="$(hist "$DIR")"
 
-if [ "$MODE" = "usun" ]; then
+if [ "$MODE" = "delete" ]; then
   cleanup() { rm -rf -- "$DIR" "$HIST"; }
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 143' TERM
-  # Strażnik: posprząta nawet po kill -9
+  # Watchdog: cleans up even after kill -9
   setsid bash -c '
     while kill -0 "$1" 2>/dev/null; do sleep 2; done
     rm -rf -- "$2" "$3"
   ' _ "$$" "$DIR" "$HIST" </dev/null >/dev/null 2>&1 &
   disown
-  KIEDY="OD RAZU po zamknięciu Claude lub okna terminala.
-     Nic nie zostanie zachowane, nawet historia tej rozmowy."
+  WHEN="$(t "RIGHT AFTER closing Claude or the terminal window.
+     Nothing will be kept, not even this conversation's history." \
+            "OD RAZU po zamknięciu Claude lub okna terminala.
+     Nic nie zostanie zachowane, nawet historia tej rozmowy.")"
 else
-  KIEDY="przy RESTARCIE komputera.
-     Do tego czasu wrócisz tu poleceniem:  claude-tmp --lista"
+  WHEN="$(t "when you REBOOT the computer.
+     Until then, come back here with:  claude-tmp --list" \
+            "przy RESTARCIE komputera.
+     Do tego czasu wrócisz tu poleceniem:  claude-tmp --lista")"
 fi
 
 cd "$DIR" || exit 1
 cat <<EOF
 ==============================================================
-  📁 Tryb tymczasowy Claude Code
-  Folder: $DIR
+  📁 $(t "Claude Code temporary mode" "Tryb tymczasowy Claude Code")
+  $(t "Folder" "Folder"): $DIR
 
-  ⚠  Ten folder i wszystkie pliki w nim zostaną usunięte
-     $KIEDY
-     Ważne pliki skopiuj wcześniej w inne miejsce.
+  ⚠  $(t "This folder and all files in it will be deleted" \
+         "Ten folder i wszystkie pliki w nim zostaną usunięte")
+     $WHEN
+     $(t "Copy important files somewhere else beforehand." \
+         "Ważne pliki skopiuj wcześniej w inne miejsce.")
 ==============================================================
 EOF
 
-# Celowo zawsze ta sama, ostrzejsza wersja – żeby Claude zawsze
-# przypominał o skopiowaniu ważnych plików.
-INFO="Pracujesz w tymczasowym folderze ($DIR). Ten folder, wszystkie \
+# Deliberately always the same, stricter wording, so that Claude always
+# reminds the user to copy important files.
+if [ "$PL" -eq 1 ]; then
+  INFO="Pracujesz w tymczasowym folderze ($DIR). Ten folder, wszystkie \
 pliki w nim i historia tej rozmowy zostaną usunięte natychmiast po \
 zamknięciu sesji lub okna terminala, nic nie jest zachowywane. Jeśli \
 użytkownik chce zachować jakiś plik, przypomnij mu, żeby skopiował go \
 poza ten folder (np. do ~/Pulpit lub ~/Dokumenty)."
+else
+  INFO="You are working in a temporary folder ($DIR). This folder, all \
+files in it and this conversation's history will be deleted immediately \
+after the session or terminal window is closed; nothing is kept. If the \
+user wants to keep a file, remind them to copy it outside this folder \
+(e.g. to ~/Desktop or ~/Documents)."
+fi
 
 if [ "$RESUME" -eq 1 ]; then
   claude --continue --append-system-prompt "$INFO" "$@"
