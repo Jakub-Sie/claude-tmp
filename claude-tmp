@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# claude-tmp – Claude Code w pustym, tymczasowym folderze.
+#
+# Użycie:
+#   claude-tmp            nowy folder, zostaje do restartu komputera
+#   claude-tmp --usun     nowy folder, usuwany OD RAZU po zamknięciu
+#   claude-tmp --lista    pokaż zachowane foldery i wróć do jednego z nich
+#   claude-tmp --pomoc    ta pomoc
+# Pozostałe argumenty trafiają do polecenia claude.
+
+set -u
+
+TMPROOT="/tmp"
+PREFIX="claude-tmp-"
+
+# Folder historii rozmów Claude Code dla danej ścieżki
+esc()  { printf '%s' "${1//[^a-zA-Z0-9]/-}"; }
+hist() { printf '%s/.claude/projects/%s' "$HOME" "$(esc "$1")"; }
+
+# Sprzątanie historii po folderach, których już nie ma (np. po restarcie)
+for h in "$HOME/.claude/projects/$(esc "$TMPROOT/$PREFIX")"*; do
+  [ -d "$h" ] || continue
+  suffix="${h##*/$(esc "$TMPROOT/$PREFIX")}"
+  [ -d "$TMPROOT/$PREFIX$suffix" ] || rm -rf -- "$h"
+done
+
+MODE="zostaw"
+RESUME=0
+case "${1:-}" in
+  --usun)  MODE="usun"; shift ;;
+  --lista) MODE="lista"; shift ;;
+  --pomoc|-h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+if [ "$MODE" = "lista" ]; then
+  mapfile -t DIRS < <(ls -dt "$TMPROOT/$PREFIX"* 2>/dev/null)
+  if [ "${#DIRS[@]}" -eq 0 ]; then
+    echo "Brak zachowanych folderów tymczasowych."
+    exit 0
+  fi
+  echo "Zachowane foldery (najnowsze na górze):"
+  for i in "${!DIRS[@]}"; do
+    d="${DIRS[$i]}"
+    n=$(find "$d" -mindepth 1 -not -path '*/.git/*' 2>/dev/null | wc -l)
+    printf '  %2d) %s  %4s plików  %s\n' "$((i+1))" "$(date -r "$d" '+%d.%m %H:%M')" "$n" "$d"
+  done
+  read -rp "Numer folderu, do którego wrócić (Enter = wyjście): " NR
+  [[ "$NR" =~ ^[0-9]+$ ]] && [ "$NR" -ge 1 ] && [ "$NR" -le "${#DIRS[@]}" ] || exit 0
+  DIR="${DIRS[$((NR-1))]}"
+  [ -d "$(hist "$DIR")" ] && RESUME=1
+  MODE="zostaw"
+else
+  DIR="$(mktemp -d "$TMPROOT/${PREFIX}XXXXXX")" || exit 1
+fi
+
+HIST="$(hist "$DIR")"
+
+if [ "$MODE" = "usun" ]; then
+  cleanup() { rm -rf -- "$DIR" "$HIST"; }
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 143' TERM
+  # Strażnik: posprząta nawet po kill -9
+  setsid bash -c '
+    while kill -0 "$1" 2>/dev/null; do sleep 2; done
+    rm -rf -- "$2" "$3"
+  ' _ "$$" "$DIR" "$HIST" </dev/null >/dev/null 2>&1 &
+  disown
+  KIEDY="OD RAZU po zamknięciu Claude lub okna terminala.
+     Nic nie zostanie zachowane, nawet historia tej rozmowy."
+else
+  KIEDY="przy RESTARCIE komputera.
+     Do tego czasu wrócisz tu poleceniem:  claude-tmp --lista"
+fi
+
+cd "$DIR" || exit 1
+cat <<EOF
+==============================================================
+  📁 Tryb tymczasowy Claude Code
+  Folder: $DIR
+
+  ⚠  Ten folder i wszystkie pliki w nim zostaną usunięte
+     $KIEDY
+     Ważne pliki skopiuj wcześniej w inne miejsce.
+==============================================================
+EOF
+
+# Celowo zawsze ta sama, ostrzejsza wersja – żeby Claude zawsze
+# przypominał o skopiowaniu ważnych plików.
+INFO="Pracujesz w tymczasowym folderze ($DIR). Ten folder, wszystkie \
+pliki w nim i historia tej rozmowy zostaną usunięte natychmiast po \
+zamknięciu sesji lub okna terminala, nic nie jest zachowywane. Jeśli \
+użytkownik chce zachować jakiś plik, przypomnij mu, żeby skopiował go \
+poza ten folder (np. do ~/Pulpit lub ~/Dokumenty)."
+
+if [ "$RESUME" -eq 1 ]; then
+  claude --continue --append-system-prompt "$INFO" "$@"
+else
+  claude --append-system-prompt "$INFO" "$@"
+fi
