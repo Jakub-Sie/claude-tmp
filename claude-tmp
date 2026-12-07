@@ -9,10 +9,19 @@
 
 set -u
 
-TMPROOT="${TMPDIR:-/tmp}"
-TMPROOT="${TMPROOT%/}"
+OS="$(uname -s)"
+# Where temporary folders are created. CLAUDE_TMP_ROOT overrides it.
+# Linux: $TMPDIR or /tmp. macOS: /tmp, because macOS sets $TMPDIR to a
+# per-user cache folder (/var/folders/...) that is not cleared on reboot.
+if [ "$OS" = "Darwin" ]; then
+  TMPROOT="${CLAUDE_TMP_ROOT:-/tmp}"
+else
+  TMPROOT="${CLAUDE_TMP_ROOT:-${TMPDIR:-/tmp}}"
+fi
+# Physical path (macOS: /tmp -> /private/tmp), as Claude Code records it
+TMPROOT="$(cd "$TMPROOT" 2>/dev/null && pwd -P)" || { echo "claude-tmp: no $TMPROOT" >&2; exit 1; }
 PREFIX="claude-tmp-"
-SELF="$(readlink -f "$0")"
+SELF="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 
 # Language: Polish if the system locale is Polish, otherwise English
 case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in pl*) PL=1 ;; *) PL=0 ;; esac
@@ -52,13 +61,21 @@ hist() { printf '%s/.claude/projects/%s' "$HOME" "$(esc "$1")"; }
 # ~/.claude.json (per-folder settings), file-history, session-env, todos,
 # paste-cache (pasted text).
 purge() {
-  if ! command -v python3 >/dev/null; then
+  # On macOS /usr/bin/python3 is a stub that pops up an installer
+  # unless the Command Line Tools are installed.
+  local py
+  py="$(command -v python3 2>/dev/null)"
+  if [ "$OS" = "Darwin" ] && [ "$py" = "/usr/bin/python3" ] \
+     && ! xcode-select -p >/dev/null 2>&1; then
+    py=""
+  fi
+  if [ -z "$py" ]; then
     # Fallback without Python: only the conversation history folders
     local d
     for d in "$@"; do rm -rf -- "$(hist "$d")"; done
     return
   fi
-  python3 - "$TMPROOT" "$PREFIX" "$@" <<'PY'
+  "$py" - "$TMPROOT" "$PREFIX" "$@" <<'PY'
 import glob, json, os, re, shutil, sys, tempfile
 root, prefix, *force = sys.argv[1:]
 home = os.path.expanduser("~")
@@ -179,18 +196,29 @@ case "${1:-}" in
 esac
 
 if [ "$MODE" = "list" ]; then
-  # Only real folders owned by the current user (/tmp is shared)
-  mapfile -t DIRS < <(find "$TMPROOT" -maxdepth 1 -type d -name "${PREFIX}*" \
-    -user "$(id -u)" -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
-  if [ "${#DIRS[@]}" -eq 0 ]; then
+  # Only real folders (not links) owned by the current user (/tmp is shared)
+  OWN=()
+  for d in "$TMPROOT/$PREFIX"*; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && OWN+=("$d")
+  done
+  if [ "${#OWN[@]}" -eq 0 ]; then
     t "No kept temporary folders." "Brak zachowanych folderów tymczasowych."; echo
     exit 0
   fi
+  # Newest first (folder names contain only letters and digits)
+  DIRS=()
+  while IFS= read -r d; do DIRS+=("$d"); done < <(ls -dt -- "${OWN[@]}")
+  # Modification time, GNU (Linux) or BSD (macOS) stat/date
+  mtime() {
+    local s
+    if s=$(stat -c %Y "$1" 2>/dev/null); then date -d "@$s" '+%d.%m %H:%M'
+    else s=$(stat -f %m "$1"); date -r "$s" '+%d.%m %H:%M'; fi
+  }
   t "Kept folders (newest first):" "Zachowane foldery (najnowsze na górze):"; echo
   for i in "${!DIRS[@]}"; do
     d="${DIRS[$i]}"
-    n=$(find "$d" -mindepth 1 -not -path '*/.git/*' 2>/dev/null | wc -l)
-    printf '  %2d) %s  %4s %s  %s\n' "$((i+1))" "$(date -r "$d" '+%d.%m %H:%M')" \
+    n=$(find "$d" -mindepth 1 ! -path '*/.git/*' 2>/dev/null | wc -l | tr -d ' ')
+    printf '  %2d) %s  %4s %s  %s\n' "$((i+1))" "$(mtime "$d")" \
       "$n" "$(t files plików)" "$d"
   done
   read -rp "$(t "Folder number to return to (Enter = quit): " \
@@ -201,6 +229,7 @@ if [ "$MODE" = "list" ]; then
   MODE="keep"
 else
   DIR="$(mktemp -d "$TMPROOT/${PREFIX}XXXXXX")" || exit 1
+  DIR="$(cd "$DIR" && pwd -P)"
 fi
 
 
@@ -209,12 +238,19 @@ if [ "$MODE" = "delete" ]; then
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 143' TERM
-  # Watchdog: cleans up even after kill -9
-  setsid bash -c '
+  # Watchdog: cleans up even after kill -9. It must survive the terminal
+  # window closing: setsid on Linux, nohup (ignores SIGHUP) on macOS.
+  WATCH='
+    trap "" HUP INT
     while kill -0 "$1" 2>/dev/null; do sleep 2; done
     rm -rf -- "$2"
     "$3" --_purge "$2"
-  ' _ "$$" "$DIR" "$SELF" </dev/null >/dev/null 2>&1 &
+  '
+  if command -v setsid >/dev/null; then
+    setsid bash -c "$WATCH" _ "$$" "$DIR" "$SELF" </dev/null >/dev/null 2>&1 &
+  else
+    nohup bash -c "$WATCH" _ "$$" "$DIR" "$SELF" </dev/null >/dev/null 2>&1 &
+  fi
   disown
   WHEN="$(t "RIGHT AFTER closing Claude or the terminal window, together
      with this conversation's history on this computer." \
@@ -241,20 +277,31 @@ cat <<EOF
 ==============================================================
 EOF
 
-# Deliberately always the same, stricter wording, so that Claude always
-# reminds the user to copy important files.
+# Tell Claude the real mode, and always ask it to remind about copying files.
 if [ "$PL" -eq 1 ]; then
-  INFO="Pracujesz w tymczasowym folderze ($DIR). Ten folder, wszystkie \
-pliki w nim i historia tej rozmowy zostaną usunięte natychmiast po \
-zamknięciu sesji lub okna terminala, nic nie jest zachowywane. Jeśli \
-użytkownik chce zachować jakiś plik, przypomnij mu, żeby skopiował go \
-poza ten folder (np. do ~/Pulpit lub ~/Dokumenty)."
+  if [ "$MODE" = "delete" ]; then
+    WHEN_AI="zostaną usunięte natychmiast po zamknięciu sesji lub okna \
+terminala, razem z lokalną historią tej rozmowy"
+  else
+    WHEN_AI="zostaną usunięte przy restarcie komputera (do tego czasu \
+użytkownik może tu wrócić poleceniem claude-tmp --lista)"
+  fi
+  INFO="Pracujesz w tymczasowym folderze ($DIR). Ten folder i wszystkie \
+pliki w nim $WHEN_AI. Gdy utworzysz lub zmienisz plik, który może być \
+dla użytkownika ważny, przypomnij mu, żeby skopiował go poza ten folder \
+(np. na Pulpit lub do Dokumentów), bo inaczej go straci."
 else
-  INFO="You are working in a temporary folder ($DIR). This folder, all \
-files in it and this conversation's history will be deleted immediately \
-after the session or terminal window is closed; nothing is kept. If the \
-user wants to keep a file, remind them to copy it outside this folder \
-(e.g. to ~/Desktop or ~/Documents)."
+  if [ "$MODE" = "delete" ]; then
+    WHEN_AI="will be deleted immediately after the session or terminal \
+window is closed, together with this conversation's local history"
+  else
+    WHEN_AI="will be deleted when the computer reboots (until then the \
+user can come back here with claude-tmp --list)"
+  fi
+  INFO="You are working in a temporary folder ($DIR). This folder and all \
+files in it $WHEN_AI. When you create or change a file that may matter to \
+the user, remind them to copy it outside this folder (e.g. to Desktop or \
+Documents), otherwise they will lose it."
 fi
 
 if [ "$RESUME" -eq 1 ]; then
