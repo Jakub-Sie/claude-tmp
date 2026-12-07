@@ -28,8 +28,11 @@ desktop_dir() {
 }
 
 mkdir -p "$(dirname "$BIN")"
-cp claude-tmp "$BIN"
-chmod 755 "$BIN"
+# Copy to a new file and rename it: a session that is running keeps the
+# old file, instead of reading a half-overwritten one
+cp claude-tmp "$BIN.new.$$"
+chmod 755 "$BIN.new.$$"
+mv -f "$BIN.new.$$" "$BIN"
 msg "✔ Command: $BIN" "✔ Polecenie: $BIN"
 
 if [ "$OS" = "Darwin" ]; then

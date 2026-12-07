@@ -7,6 +7,9 @@
 #
 # https://github.com/Jakub-Sie/claude-tmp – MIT License
 
+# The whole script is one { ... } block: bash reads it completely before
+# running it, so updating the file while a session is open is safe.
+{
 set -u
 
 OS="$(uname -s)"
@@ -320,3 +323,5 @@ if [ "$RESUME" -eq 1 ]; then
 else
   claude --append-system-prompt "$INFO" "$@"
 fi
+exit
+}
