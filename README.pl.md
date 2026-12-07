@@ -20,7 +20,7 @@ Komunikaty są po polsku, jeśli system jest po polsku; w innym przypadku po ang
 Po starcie w terminalu pojawia się ramka z informacją, gdzie jest folder i kiedy zniknie.
 Claude dostaje (przez `--append-system-prompt`) informację, w jakim jest trybie i kiedy pliki zostaną usunięte, oraz prośbę, żeby przypominał o skopiowaniu ważnych plików w bezpieczne miejsce.
 
-¹ Linux i macOS czyszczą `/tmp` przy starcie systemu; niektóre systemy usuwają też stare pliki z `/tmp` w trakcie pracy (macOS: pliki nieużywane od 3 dni).
+¹ Linux i macOS czyszczą `/tmp` przy starcie systemu. Wiele systemów usuwa też stare pliki z `/tmp` w trakcie pracy: większość dystrybucji z systemd (np. Arch, Fedora, Debian 13) po 10 dniach, macOS po 3 dniach nieużywania. Ubuntu czyści `/tmp` tylko przy starcie.
 
 **Gdzie powstają foldery:** na Linuksie w `$TMPDIR` lub `/tmp`; na macOS zawsze w `/tmp`, bo macOS-owy `$TMPDIR` (`/var/folders/...`) nie jest czyszczony przy restarcie. Inne miejsce możesz wybrać przez `CLAUDE_TMP_ROOT=/ścieżka claude-tmp`.
 
@@ -40,7 +40,9 @@ W trybie `--usun` dzieje się to zaraz po zamknięciu, a przy każdym uruchomien
 
 ## Instalacja
 
-Wymagania: **Linux lub macOS**, bash (wbudowany w macOS bash 3.2 wystarczy), zainstalowany Claude Code (`claude`), zalecany `python3`.
+Wymagania: **dowolna dystrybucja Linuksa lub macOS**, bash (wbudowany w macOS bash 3.2 wystarczy; na Alpine: `apk add bash`), zainstalowany Claude Code (`claude`), zalecany `python3`.
+
+Przetestowane na Arch, Debian, Ubuntu, Fedora, openSUSE Tumbleweed i Alpine (także bez `python3`). Ikona na pulpicie działa w GNOME, KDE Plasma, Xfce, Cinnamon, MATE i innych środowiskach zgodnych ze standardem freedesktop.org; przetłumaczony folder pulpitu (np. `~/Pulpit`) jest wykrywany automatycznie.
 
 ```bash
 git clone https://github.com/Jakub-Sie/claude-tmp.git

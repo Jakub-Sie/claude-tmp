@@ -70,9 +70,16 @@ purge() {
     py=""
   fi
   if [ -z "$py" ]; then
-    # Fallback without Python: only the conversation history folders
-    local d
+    # Fallback without Python: only the conversation history folders,
+    # of the given DIRs and of claude-tmp folders that no longer exist
+    local d h base
     for d in "$@"; do rm -rf -- "$(hist "$d")"; done
+    base="$(esc "$TMPROOT/$PREFIX")"
+    for h in "$HOME/.claude/projects/$base"*; do
+      [ -d "$h" ] || continue
+      d="$TMPROOT/$PREFIX${h##*/$base}"
+      [ -d "$d" ] || rm -rf -- "$h"
+    done
     return
   fi
   "$py" - "$TMPROOT" "$PREFIX" "$@" <<'PY'
@@ -217,7 +224,11 @@ if [ "$MODE" = "list" ]; then
   t "Kept folders (newest first):" "Zachowane foldery (najnowsze na górze):"; echo
   for i in "${!DIRS[@]}"; do
     d="${DIRS[$i]}"
-    n=$(find "$d" -mindepth 1 ! -path '*/.git/*' 2>/dev/null | wc -l | tr -d ' ')
+    if command -v find >/dev/null; then
+      n=$(find "$d" -mindepth 1 ! -path '*/.git/*' 2>/dev/null | wc -l | tr -d ' ')
+    else  # e.g. minimal containers: count top-level entries only
+      n=$(ls -A "$d" 2>/dev/null | wc -l | tr -d ' ')
+    fi
     printf '  %2d) %s  %4s %s  %s\n' "$((i+1))" "$(mtime "$d")" \
       "$n" "$(t files plików)" "$d"
   done

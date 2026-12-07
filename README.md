@@ -21,7 +21,7 @@ Messages are in Polish if your system language is Polish, otherwise in English.
 On start, the terminal shows a box saying where the folder is and when it will be deleted.
 Claude is told (via `--append-system-prompt`) which mode it is in and when the files will be deleted, and is asked to remind you to copy important files somewhere safe.
 
-¹ Linux and macOS clear `/tmp` on boot; some systems also delete old files from `/tmp` while running (macOS: files unused for 3 days).
+¹ Linux and macOS clear `/tmp` on boot. Many systems also delete old files from `/tmp` while running: most systemd distributions (e.g. Arch, Fedora, Debian 13) after 10 days, macOS after 3 days of not being used. Ubuntu clears it only on boot.
 
 **Where folders are created:** on Linux in `$TMPDIR` or `/tmp`; on macOS always in `/tmp`, because macOS's `$TMPDIR` (`/var/folders/...`) is not cleared on reboot. You can choose another place with `CLAUDE_TMP_ROOT=/path claude-tmp`.
 
@@ -41,7 +41,9 @@ This happens right after closing in `--delete` mode, and on every run for folder
 
 ## Installation
 
-Requirements: **Linux or macOS**, bash (the macOS built-in bash 3.2 is enough), Claude Code installed (`claude`), `python3` recommended.
+Requirements: **any Linux distribution or macOS**, bash (the macOS built-in bash 3.2 is enough; on Alpine: `apk add bash`), Claude Code installed (`claude`), `python3` recommended.
+
+Tested on Arch, Debian, Ubuntu, Fedora, openSUSE Tumbleweed and Alpine (also without `python3`). The desktop icon works in GNOME, KDE Plasma, Xfce, Cinnamon, MATE and other desktops that follow the freedesktop.org standard; the localized desktop folder (e.g. `~/Pulpit`) is detected automatically.
 
 ```bash
 git clone https://github.com/Jakub-Sie/claude-tmp.git
